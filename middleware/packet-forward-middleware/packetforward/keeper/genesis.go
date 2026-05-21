@@ -1,7 +1,7 @@
 package keeper
 
 import (
-	"github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v10/packetforward/types"
+	"github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v8/packetforward/types"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
@@ -9,7 +9,7 @@ import (
 // InitGenesis
 func (k Keeper) InitGenesis(ctx sdk.Context, state types.GenesisState) {
 	// Initialize store refund path for forwarded packets in genesis state that have not yet been acked.
-	store := k.storeService.OpenKVStore(ctx)
+	store := ctx.KVStore(k.storeKey)
 	for key, value := range state.InFlightPackets {
 		key := key
 		value := value
@@ -20,14 +20,11 @@ func (k Keeper) InitGenesis(ctx sdk.Context, state types.GenesisState) {
 
 // ExportGenesis
 func (k Keeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
-	store := k.storeService.OpenKVStore(ctx)
+	store := ctx.KVStore(k.storeKey)
 
 	inFlightPackets := make(map[string]types.InFlightPacket)
 
-	itr, err := store.Iterator(nil, nil)
-	if err != nil {
-		panic(err)
-	}
+	itr := store.Iterator(nil, nil)
 	for ; itr.Valid(); itr.Next() {
 		var inFlightPacket types.InFlightPacket
 		k.cdc.MustUnmarshal(itr.Value(), &inFlightPacket)

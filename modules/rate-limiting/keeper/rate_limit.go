@@ -1,7 +1,7 @@
 package keeper
 
 import (
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types"
 
 	sdkmath "cosmossdk.io/math"
 	"cosmossdk.io/store/prefix"
@@ -10,7 +10,6 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	transfertypes "github.com/cosmos/ibc-go/v10/modules/apps/transfer/types"
-	ibcexported "github.com/cosmos/ibc-go/v10/modules/core/exported"
 )
 
 // Stores/Updates a rate limit object in the store
@@ -18,7 +17,7 @@ func (k Keeper) SetRateLimit(ctx sdk.Context, rateLimit types.RateLimit) {
 	adapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(adapter, types.RateLimitKeyPrefix)
 
-	rateLimitKey := types.GetRateLimitItemKey(rateLimit.Path.Denom, rateLimit.Path.ChannelOrClientId)
+	rateLimitKey := types.GetRateLimitItemKey(rateLimit.Path.Denom, rateLimit.Path.ChannelId)
 	rateLimitValue := k.cdc.MustMarshal(&rateLimit)
 
 	store.Set(rateLimitKey, rateLimitValue)
@@ -76,25 +75,21 @@ func (k Keeper) AddRateLimit(ctx sdk.Context, msg *types.MsgAddRateLimit) error 
 	}
 
 	// Confirm the rate limit does not already exist
-	_, found := k.GetRateLimit(ctx, msg.Denom, msg.ChannelOrClientId)
+	_, found := k.GetRateLimit(ctx, msg.Denom, msg.ChannelId)
 	if found {
 		return types.ErrRateLimitAlreadyExists
 	}
 
 	// Confirm the channel exists
-	_, found = k.channelKeeper.GetChannel(ctx, transfertypes.PortID, msg.ChannelOrClientId)
+	_, found = k.channelKeeper.GetChannel(ctx, transfertypes.PortID, msg.ChannelId)
 	if !found {
-		// Check if the channelId is clientId
-		status := k.clientKeeper.GetClientStatus(ctx, msg.ChannelOrClientId)
-		if status == ibcexported.Unauthorized {
-			return types.ErrChannelNotFound
-		}
+		return types.ErrChannelNotFound
 	}
 
 	// Create and store the rate limit object
 	path := types.Path{
-		Denom:             msg.Denom,
-		ChannelOrClientId: msg.ChannelOrClientId,
+		Denom:     msg.Denom,
+		ChannelId: msg.ChannelId,
 	}
 	quota := types.Quota{
 		MaxPercentSend: msg.MaxPercentSend,
@@ -119,7 +114,7 @@ func (k Keeper) AddRateLimit(ctx sdk.Context, msg *types.MsgAddRateLimit) error 
 // Updates an existing rate limit. Fails if the rate limit doesn't exist
 func (k Keeper) UpdateRateLimit(ctx sdk.Context, msg *types.MsgUpdateRateLimit) error {
 	// Confirm the rate limit exists
-	_, found := k.GetRateLimit(ctx, msg.Denom, msg.ChannelOrClientId)
+	_, found := k.GetRateLimit(ctx, msg.Denom, msg.ChannelId)
 	if !found {
 		return types.ErrRateLimitNotFound
 	}
@@ -127,8 +122,8 @@ func (k Keeper) UpdateRateLimit(ctx sdk.Context, msg *types.MsgUpdateRateLimit) 
 	// Update the rate limit object with the new quota information
 	// The flow should also get reset to 0
 	path := types.Path{
-		Denom:             msg.Denom,
-		ChannelOrClientId: msg.ChannelOrClientId,
+		Denom:     msg.Denom,
+		ChannelId: msg.ChannelId,
 	}
 	quota := types.Quota{
 		MaxPercentSend: msg.MaxPercentSend,
@@ -167,5 +162,6 @@ func (k Keeper) ResetRateLimit(ctx sdk.Context, denom string, channelId string) 
 	rateLimit.Flow = &flow
 
 	k.SetRateLimit(ctx, rateLimit)
-	return k.RemoveAllChannelPendingSendPackets(ctx, channelId)
+	k.RemoveAllChannelPendingSendPackets(ctx, channelId)
+	return nil
 }

@@ -1,11 +1,10 @@
 package keeper
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types"
 
 	errorsmod "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -16,7 +15,6 @@ import (
 	transfertypes "github.com/cosmos/ibc-go/v10/modules/apps/transfer/types"
 	clienttypes "github.com/cosmos/ibc-go/v10/modules/core/02-client/types"
 	channeltypes "github.com/cosmos/ibc-go/v10/modules/core/04-channel/types"
-	channeltypesv2 "github.com/cosmos/ibc-go/v10/modules/core/04-channel/v2/types"
 	ibcexported "github.com/cosmos/ibc-go/v10/modules/core/exported"
 )
 
@@ -31,11 +29,6 @@ type RateLimitedPacketInfo struct {
 // CheckAcknowledementSucceeded unmarshals IBC Acknowledgements, and determines
 // whether the tx was successful
 func (k Keeper) CheckAcknowledementSucceeded(ctx sdk.Context, ack []byte) (success bool, err error) {
-	// Check if the ack is the IBC v2 universal error acknowledgement
-	if bytes.Equal(ack, channeltypesv2.ErrorAcknowledgement[:]) {
-		return false, nil
-	}
-
 	// Unmarshal the raw ack response
 	var acknowledgement channeltypes.Acknowledgement
 	if err := transfertypes.ModuleCdc.UnmarshalJSON(ack, &acknowledgement); err != nil {
@@ -72,10 +65,10 @@ func (k Keeper) CheckAcknowledementSucceeded(ctx sdk.Context, ack []byte) (succe
 // For NON-NATIVE denoms, take the ibc hash (e.g. hash "transfer/channel-2/usoms" into "ibc/...")
 func ParseDenomFromSendPacket(packet transfertypes.FungibleTokenPacketData) (denom string) {
 	// Determine the denom by looking at the denom trace path
-	denomTrace := transfertypes.ParseDenomTrace(packet.Denom)
+	denomTrace := types.ParseDenomTrace(packet.Denom)
 
 	// Native assets will have an empty trace path and can be returned as is
-	if denomTrace.Path() == "" {
+	if denomTrace.Path == "" {
 		denom = packet.Denom
 	} else {
 		// Non-native assets should be hashed
@@ -119,14 +112,14 @@ func ParseDenomFromSendPacket(packet transfertypes.FungibleTokenPacketData) (den
 //	        -> Hash:          ibc/...
 func ParseDenomFromRecvPacket(packet channeltypes.Packet, packetData transfertypes.FungibleTokenPacketData) (denom string) {
 	// To determine the denom, first check whether Stride is acting as source
-	if transfertypes.ReceiverChainIsSource(packet.GetSourcePort(), packet.GetSourceChannel(), packetData.Denom) {
+	if types.ReceiverChainIsSource(packet.GetSourcePort(), packet.GetSourceChannel(), packetData.Denom) {
 		// Remove the source prefix (e.g. transfer/channel-X/transfer/channel-Z/ujuno -> transfer/channel-Z/ujuno)
-		sourcePrefix := transfertypes.GetDenomPrefix(packet.GetSourcePort(), packet.GetSourceChannel())
+		sourcePrefix := types.GetDenomPrefix(packet.GetSourcePort(), packet.GetSourceChannel())
 		unprefixedDenom := packetData.Denom[len(sourcePrefix):]
 
 		// Native assets will have an empty trace path and can be returned as is
-		denomTrace := transfertypes.ParseDenomTrace(unprefixedDenom)
-		if denomTrace.Path() == "" {
+		denomTrace := types.ParseDenomTrace(unprefixedDenom)
+		if denomTrace.Path == "" {
 			denom = unprefixedDenom
 		} else {
 			// Non-native assets should be hashed
@@ -134,11 +127,11 @@ func ParseDenomFromRecvPacket(packet channeltypes.Packet, packetData transfertyp
 		}
 	} else {
 		// Prefix the destination channel - this will contain the trailing slash (e.g. transfer/channel-X/)
-		destinationPrefix := transfertypes.GetDenomPrefix(packet.GetDestPort(), packet.GetDestChannel())
+		destinationPrefix := types.GetDenomPrefix(packet.GetDestPort(), packet.GetDestChannel())
 		prefixedDenom := destinationPrefix + packetData.Denom
 
 		// Hash the denom trace
-		denomTrace := transfertypes.ParseDenomTrace(prefixedDenom)
+		denomTrace := types.ParseDenomTrace(prefixedDenom)
 		denom = denomTrace.IBCDenom()
 	}
 
@@ -206,7 +199,7 @@ func (k Keeper) SendRateLimitedPacket(ctx sdk.Context, packet channeltypes.Packe
 	// Store the sequence number of the packet so that if the transfer fails,
 	// we can identify if it was sent during this quota and can revert the outflow
 	if updatedFlow {
-		return k.SetPendingSendPacket(ctx, packetInfo.ChannelID, packet.Sequence)
+		k.SetPendingSendPacket(ctx, packetInfo.ChannelID, packet.Sequence)
 	}
 
 	return nil
@@ -241,7 +234,8 @@ func (k Keeper) AcknowledgeRateLimitedPacket(ctx sdk.Context, packet channeltype
 
 	// If the ack was successful, remove the pending packet
 	if ackSuccess {
-		return k.RemovePendingSendPacket(ctx, packetInfo.ChannelID, packet.Sequence)
+		k.RemovePendingSendPacket(ctx, packetInfo.ChannelID, packet.Sequence)
+		return nil
 	}
 
 	// If the ack failed, undo the change to the rate limit Outflow

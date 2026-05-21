@@ -2,29 +2,32 @@ package keeper
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
-	"github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v10/packetforward/types"
+	"github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v8/packetforward/types"
 	"github.com/hashicorp/go-metrics"
 
-	corestore "cosmossdk.io/core/store"
 	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/log"
 	sdkmath "cosmossdk.io/math"
+	storetypes "cosmossdk.io/store/types"
 
 	"github.com/cosmos/cosmos-sdk/codec"
 	"github.com/cosmos/cosmos-sdk/telemetry"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/bech32"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
-	transfertypes "github.com/cosmos/ibc-go/v10/modules/apps/transfer/types"
-	clienttypes "github.com/cosmos/ibc-go/v10/modules/core/02-client/types"
-	channeltypes "github.com/cosmos/ibc-go/v10/modules/core/04-channel/types"
-	porttypes "github.com/cosmos/ibc-go/v10/modules/core/05-port/types"
-	ibcexported "github.com/cosmos/ibc-go/v10/modules/core/exported"
-	coremetrics "github.com/cosmos/ibc-go/v10/modules/core/metrics"
+	capabilitytypes "github.com/cosmos/ibc-go/modules/capability/types"
+	transfertypes "github.com/cosmos/ibc-go/v8/modules/apps/transfer/types"
+	clienttypes "github.com/cosmos/ibc-go/v8/modules/core/02-client/types"
+	channeltypes "github.com/cosmos/ibc-go/v8/modules/core/04-channel/types"
+	porttypes "github.com/cosmos/ibc-go/v8/modules/core/05-port/types"
+	ibcexported "github.com/cosmos/ibc-go/v8/modules/core/exported"
+	coretypes "github.com/cosmos/ibc-go/v8/modules/core/types"
 )
 
 var (
@@ -35,13 +38,13 @@ var (
 	}
 
 	// DefaultForwardTransferPacketTimeoutTimestamp is the timeout timestamp following IBC defaults
-	DefaultForwardTransferPacketTimeoutTimestamp = time.Duration(10) * time.Minute
+	DefaultForwardTransferPacketTimeoutTimestamp = time.Duration(transfertypes.DefaultRelativePacketTimeoutTimestamp) * time.Nanosecond
 )
 
 // Keeper defines the packet forward middleware keeper
 type Keeper struct {
-	storeService corestore.KVStoreService
-	cdc          codec.BinaryCodec
+	cdc      codec.BinaryCodec
+	storeKey storetypes.StoreKey
 
 	transferKeeper types.TransferKeeper
 	channelKeeper  types.ChannelKeeper
@@ -56,7 +59,7 @@ type Keeper struct {
 // NewKeeper creates a new forward Keeper instance
 func NewKeeper(
 	cdc codec.BinaryCodec,
-	storeService corestore.KVStoreService,
+	key storetypes.StoreKey,
 	transferKeeper types.TransferKeeper,
 	channelKeeper types.ChannelKeeper,
 	bankKeeper types.BankKeeper,
@@ -65,7 +68,7 @@ func NewKeeper(
 ) *Keeper {
 	return &Keeper{
 		cdc:            cdc,
-		storeService:   storeService,
+		storeKey:       key,
 		transferKeeper: transferKeeper,
 		channelKeeper:  channelKeeper,
 		bankKeeper:     bankKeeper,
@@ -89,6 +92,80 @@ func (k *Keeper) Logger(ctx sdk.Context) log.Logger {
 	return ctx.Logger().With("module", "x/"+ibcexported.ModuleName+"-"+types.ModuleName)
 }
 
+// moveFundsToUserRecoverableAccount will move the funds from the escrow account to the user recoverable account
+// this is only used when the maximum timeouts have been reached or there is an acknowledgement error and the packet is nonrefundable,
+// i.e. an operation has occurred to make the original packet funds inaccessible to the user, e.g. a swap.
+// We cannot refund the funds back to the original chain, so we move them to an account on this chain that the user can access.
+func (k *Keeper) moveFundsToUserRecoverableAccount(
+	ctx sdk.Context,
+	packet channeltypes.Packet,
+	data transfertypes.FungibleTokenPacketData,
+	inFlightPacket *types.InFlightPacket,
+) error {
+	fullDenomPath := data.Denom
+
+	amount, ok := sdkmath.NewIntFromString(data.Amount)
+	if !ok {
+		return fmt.Errorf("failed to parse amount from packet data for forward recovery: %s", data.Amount)
+	}
+	denomTrace := transfertypes.ParseDenomTrace(fullDenomPath)
+	token := sdk.NewCoin(denomTrace.IBCDenom(), amount)
+
+	userAccount, err := userRecoverableAccount(inFlightPacket)
+	if err != nil {
+		return fmt.Errorf("failed to get user recoverable account: %w", err)
+	}
+
+	if !transfertypes.SenderChainIsSource(packet.SourcePort, packet.SourceChannel, fullDenomPath) {
+		// mint vouchers back to sender
+		if err := k.bankKeeper.MintCoins(
+			ctx, transfertypes.ModuleName, sdk.NewCoins(token),
+		); err != nil {
+			return err
+		}
+
+		if err := k.bankKeeper.SendCoinsFromModuleToAccount(ctx, transfertypes.ModuleName, userAccount, sdk.NewCoins(token)); err != nil {
+			panic(fmt.Sprintf("unable to send coins from module to account despite previously minting coins to module account: %v", err))
+		}
+		return nil
+	}
+
+	escrowAddress := transfertypes.GetEscrowAddress(packet.SourcePort, packet.SourceChannel)
+
+	if err := k.bankKeeper.SendCoins(
+		ctx, escrowAddress, userAccount, sdk.NewCoins(token),
+	); err != nil {
+		return fmt.Errorf("failed to send coins from escrow account to user recoverable account: %w", err)
+	}
+
+	// update the total escrow amount for the denom.
+	k.unescrowToken(ctx, token)
+
+	return nil
+}
+
+// userRecoverableAccount finds an account on this chain that the original sender of the packet can recover funds from.
+// If the destination receiver of the original packet is a valid bech32 address for this chain, we use that address.
+// Otherwise, if the sender of the original packet is a valid bech32 address for another chain, we translate that address to this chain.
+// Note that for the fallback, the coin type of the source chain sender account must be compatible with this chain.
+func userRecoverableAccount(inFlightPacket *types.InFlightPacket) (sdk.AccAddress, error) {
+	var originalData transfertypes.FungibleTokenPacketData
+	err := transfertypes.ModuleCdc.UnmarshalJSON(inFlightPacket.PacketData, &originalData)
+	if err == nil {
+		sender, err := sdk.AccAddressFromBech32(originalData.Receiver)
+		if err == nil {
+			return sender, nil
+		}
+	}
+
+	_, sender, fallbackErr := bech32.DecodeAndConvert(inFlightPacket.OriginalSenderAddress)
+	if fallbackErr == nil {
+		return sender, nil
+	}
+
+	return nil, fmt.Errorf("failed to decode bech32 addresses: %w", errors.Join(err, fallbackErr))
+}
+
 func (k *Keeper) WriteAcknowledgementForForwardedPacket(
 	ctx sdk.Context,
 	packet channeltypes.Packet,
@@ -97,21 +174,40 @@ func (k *Keeper) WriteAcknowledgementForForwardedPacket(
 	ack channeltypes.Acknowledgement,
 ) error {
 	// Lookup module by channel capability
-	_, found := k.channelKeeper.GetChannel(ctx, inFlightPacket.RefundPortId, inFlightPacket.RefundChannelId)
-	if !found {
-		return fmt.Errorf("could not retrieve module from port-id")
-	}
-
-	if inFlightPacket.Nonrefundable {
-		return fmt.Errorf("unsupported feature: nonrefundable")
+	_, chanCap, err := k.channelKeeper.LookupModuleByChannel(ctx, inFlightPacket.RefundPortId, inFlightPacket.RefundChannelId)
+	if err != nil {
+		return errorsmod.Wrap(err, "could not retrieve module from port-id")
 	}
 
 	// for forwarded packets, the funds were moved into an escrow account if the denom originated on this chain.
 	// On an ack error or timeout on a forwarded packet, the funds in the escrow account
 	// should be moved to the other escrow account on the other side or burned.
 	if !ack.Success() {
+		// If this packet is non-refundable due to some action that took place between the initial ibc transfer and the forward
+		// we write a successful ack containing details on what happened regardless of ack error or timeout
+		if inFlightPacket.Nonrefundable {
+			// we are not allowed to refund back to the source chain.
+			// attempt to move funds to user recoverable account on this chain.
+			if err := k.moveFundsToUserRecoverableAccount(ctx, packet, data, inFlightPacket); err != nil {
+				return err
+			}
+
+			ackResult := fmt.Sprintf("packet forward failed after point of no return: %s", ack.GetError())
+			newAck := channeltypes.NewResultAcknowledgement([]byte(ackResult))
+
+			return k.ics4Wrapper.WriteAcknowledgement(ctx, chanCap, channeltypes.Packet{
+				Data:               inFlightPacket.PacketData,
+				Sequence:           inFlightPacket.RefundSequence,
+				SourcePort:         inFlightPacket.PacketSrcPortId,
+				SourceChannel:      inFlightPacket.PacketSrcChannelId,
+				DestinationPort:    inFlightPacket.RefundPortId,
+				DestinationChannel: inFlightPacket.RefundChannelId,
+				TimeoutHeight:      clienttypes.MustParseHeight(inFlightPacket.PacketTimeoutHeight),
+				TimeoutTimestamp:   inFlightPacket.PacketTimeoutTimestamp,
+			}, newAck)
+		}
+
 		fullDenomPath := data.Denom
-		var err error
 
 		// deconstruct the token denomination into the denomination trace info
 		// to determine if the sender is the source chain
@@ -127,20 +223,19 @@ func (k *Keeper) WriteAcknowledgementForForwardedPacket(
 			return fmt.Errorf("failed to parse amount from packet data for forward refund: %s", data.Amount)
 		}
 
-		denom := transfertypes.ParseDenomTrace(fullDenomPath)
-		coin := sdk.NewCoin(denom.IBCDenom(), amount)
+		denomTrace := transfertypes.ParseDenomTrace(fullDenomPath)
+		token := sdk.NewCoin(denomTrace.IBCDenom(), amount)
 
 		escrowAddress := transfertypes.GetEscrowAddress(packet.SourcePort, packet.SourceChannel)
 		refundEscrowAddress := transfertypes.GetEscrowAddress(inFlightPacket.RefundPortId, inFlightPacket.RefundChannelId)
 
-		newToken := sdk.NewCoins(coin)
+		newToken := sdk.NewCoins(token)
 
-		// Sender chain is source
-		if !denom.HasPrefix(packet.SourcePort, packet.SourceChannel) {
+		if transfertypes.SenderChainIsSource(packet.SourcePort, packet.SourceChannel, fullDenomPath) {
 			// funds were moved to escrow account for transfer, so they need to either:
 			// - move to the other escrow account, in the case of native denom
 			// - burn
-			if !denom.HasPrefix(inFlightPacket.RefundPortId, inFlightPacket.RefundChannelId) {
+			if transfertypes.SenderChainIsSource(inFlightPacket.RefundPortId, inFlightPacket.RefundChannelId, fullDenomPath) {
 				// transfer funds from escrow account for forwarded packet to escrow account going back for refund.
 				if err := k.bankKeeper.SendCoins(
 					ctx, escrowAddress, refundEscrowAddress, newToken,
@@ -164,7 +259,7 @@ func (k *Keeper) WriteAcknowledgementForForwardedPacket(
 					panic(fmt.Sprintf("cannot burn coins after a successful send from escrow account to module account: %v", err))
 				}
 
-				k.unescrowToken(ctx, coin)
+				k.unescrowToken(ctx, token)
 			}
 		} else {
 			// Funds in the escrow account were burned,
@@ -177,13 +272,13 @@ func (k *Keeper) WriteAcknowledgementForForwardedPacket(
 				return fmt.Errorf("cannot send coins from the %s module to the escrow account %s: %v", transfertypes.ModuleName, refundEscrowAddress, err)
 			}
 
-			currentTotalEscrow := k.transferKeeper.GetTotalEscrowForDenom(ctx, coin.GetDenom())
-			newTotalEscrow := currentTotalEscrow.Add(coin)
+			currentTotalEscrow := k.transferKeeper.GetTotalEscrowForDenom(ctx, token.GetDenom())
+			newTotalEscrow := currentTotalEscrow.Add(token)
 			k.transferKeeper.SetTotalEscrowForDenom(ctx, newTotalEscrow)
 		}
 	}
 
-	return k.ics4Wrapper.WriteAcknowledgement(ctx, channeltypes.Packet{
+	return k.ics4Wrapper.WriteAcknowledgement(ctx, chanCap, channeltypes.Packet{
 		Data:               inFlightPacket.PacketData,
 		Sequence:           inFlightPacket.RefundSequence,
 		SourcePort:         inFlightPacket.PacketSrcPortId,
@@ -216,10 +311,6 @@ func (k *Keeper) ForwardTransferPacket(
 	labels []metrics.Label,
 	nonrefundable bool,
 ) error {
-	if nonrefundable {
-		return fmt.Errorf("unsupported feature: nonrefundable")
-	}
-
 	memo := ""
 
 	// set memo for next transfer with next from this transfer.
@@ -229,7 +320,7 @@ func (k *Keeper) ForwardTransferPacket(
 			k.Logger(ctx).Error("packetForwardMiddleware error marshaling next as JSON",
 				"error", err,
 			)
-			return errorsmod.Wrapf(sdkerrors.ErrJSONMarshal, err.Error())
+			return errorsmod.Wrap(sdkerrors.ErrJSONMarshal, err.Error())
 		}
 		memo = string(memoBz)
 	}
@@ -253,7 +344,7 @@ func (k *Keeper) ForwardTransferPacket(
 
 	// send tokens to destination
 	res, err := k.transferKeeper.Transfer(
-		ctx,
+		sdk.WrapSDKContext(ctx),
 		msgTransfer,
 	)
 	if err != nil {
@@ -263,7 +354,7 @@ func (k *Keeper) ForwardTransferPacket(
 			"amount", token.Amount.String(), "denom", token.Denom,
 			"error", err,
 		)
-		return errorsmod.Wrapf(sdkerrors.ErrInsufficientFunds, err.Error())
+		return errorsmod.Wrap(sdkerrors.ErrInsufficientFunds, err.Error())
 	}
 
 	// Store the following information in keeper:
@@ -291,7 +382,7 @@ func (k *Keeper) ForwardTransferPacket(
 	}
 
 	key := types.RefundPacketKey(metadata.Channel, metadata.Port, res.Sequence)
-	store := k.storeService.OpenKVStore(ctx)
+	store := ctx.KVStore(k.storeKey)
 	bz := k.cdc.MustMarshal(inFlightPacket)
 	store.Set(key, bz)
 
@@ -300,7 +391,7 @@ func (k *Keeper) ForwardTransferPacket(
 			telemetry.SetGaugeWithLabels(
 				[]string{"tx", "msg", "ibc", "transfer"},
 				float32(token.Amount.Int64()),
-				[]metrics.Label{telemetry.NewLabel(coremetrics.LabelDenom, token.Denom)},
+				[]metrics.Label{telemetry.NewLabel(coretypes.LabelDenom, token.Denom)},
 			)
 		}
 
@@ -318,22 +409,15 @@ func (k *Keeper) TimeoutShouldRetry(
 	ctx sdk.Context,
 	packet channeltypes.Packet,
 ) (*types.InFlightPacket, error) {
-	store := k.storeService.OpenKVStore(ctx)
+	store := ctx.KVStore(k.storeKey)
 	key := types.RefundPacketKey(packet.SourceChannel, packet.SourcePort, packet.Sequence)
 
-	hasKey, err := store.Has(key)
-	if err != nil {
-		return nil, err
-	}
-	if !hasKey {
+	if !store.Has(key) {
 		// not a forwarded packet, ignore.
 		return nil, nil
 	}
 
-	bz, err := store.Get(key)
-	if err != nil {
-		return nil, err
-	}
+	bz := store.Get(key)
 	var inFlightPacket types.InFlightPacket
 	k.cdc.MustUnmarshal(bz, &inFlightPacket)
 
@@ -383,9 +467,9 @@ func (k *Keeper) RetryTimeout(
 		return fmt.Errorf("error parsing amount from string for packetforward retry: %s", data.Amount)
 	}
 
-	ibcDenom := transfertypes.ExtractDenomFromPath(data.Denom).IBCDenom()
+	denom := transfertypes.ParseDenomTrace(data.Denom).IBCDenom()
 
-	token := sdk.NewCoin(ibcDenom, amount)
+	token := sdk.NewCoin(denom, amount)
 
 	// srcPacket and srcPacketSender are empty because inFlightPacket is non-nil.
 	return k.ForwardTransferPacket(
@@ -404,21 +488,15 @@ func (k *Keeper) RetryTimeout(
 }
 
 func (k *Keeper) RemoveInFlightPacket(ctx sdk.Context, packet channeltypes.Packet) {
-	store := k.storeService.OpenKVStore(ctx)
+	store := ctx.KVStore(k.storeKey)
 	key := types.RefundPacketKey(packet.SourceChannel, packet.SourcePort, packet.Sequence)
-	hasKey, err := store.Has(key)
-	if err != nil {
-		panic(err)
-	}
-	if !hasKey {
+	if !store.Has(key) {
 		// not a forwarded packet, ignore.
 		return
 	}
 
 	// done with packet key now, delete.
-	if err := store.Delete(key); err != nil {
-		panic(err)
-	}
+	store.Delete(key)
 }
 
 // GetAndClearInFlightPacket will fetch an InFlightPacket from the store, remove it if it exists, and return it.
@@ -428,21 +506,14 @@ func (k *Keeper) GetAndClearInFlightPacket(
 	port string,
 	sequence uint64,
 ) *types.InFlightPacket {
-	store := k.storeService.OpenKVStore(ctx)
+	store := ctx.KVStore(k.storeKey)
 	key := types.RefundPacketKey(channel, port, sequence)
-	hasKey, err := store.Has(key)
-	if err != nil {
-		panic(err)
-	}
-	if !hasKey {
+	if !store.Has(key) {
 		// this is either not a forwarded packet, or it is the final destination for the refund.
 		return nil
 	}
 
-	bz, err := store.Get(key)
-	if err != nil {
-		panic(err)
-	}
+	bz := store.Get(key)
 
 	// done with packet key now, delete.
 	store.Delete(key)
@@ -455,18 +526,19 @@ func (k *Keeper) GetAndClearInFlightPacket(
 // SendPacket wraps IBC ChannelKeeper's SendPacket function
 func (k Keeper) SendPacket(
 	ctx sdk.Context,
+	chanCap *capabilitytypes.Capability,
 	sourcePort string, sourceChannel string,
 	timeoutHeight clienttypes.Height,
 	timeoutTimestamp uint64,
 	data []byte,
 ) (sequence uint64, err error) {
-	return k.ics4Wrapper.SendPacket(ctx, sourcePort, sourceChannel, timeoutHeight, timeoutTimestamp, data)
+	return k.ics4Wrapper.SendPacket(ctx, chanCap, sourcePort, sourceChannel, timeoutHeight, timeoutTimestamp, data)
 }
 
 // WriteAcknowledgement wraps IBC ICS4Wrapper WriteAcknowledgement function.
 // ICS29 WriteAcknowledgement is used for asynchronous acknowledgements.
-func (k *Keeper) WriteAcknowledgement(ctx sdk.Context, packet ibcexported.PacketI, acknowledgement ibcexported.Acknowledgement) error {
-	return k.ics4Wrapper.WriteAcknowledgement(ctx, packet, acknowledgement)
+func (k *Keeper) WriteAcknowledgement(ctx sdk.Context, chanCap *capabilitytypes.Capability, packet ibcexported.PacketI, acknowledgement ibcexported.Acknowledgement) error {
+	return k.ics4Wrapper.WriteAcknowledgement(ctx, chanCap, packet, acknowledgement)
 }
 
 // WriteAcknowledgement wraps IBC ICS4Wrapper GetAppVersion function.
@@ -479,6 +551,6 @@ func (k *Keeper) GetAppVersion(
 }
 
 // LookupModuleByChannel wraps ChannelKeeper LookupModuleByChannel function.
-func (k *Keeper) GetChannel(ctx sdk.Context, portID, channelID string) (channeltypes.Channel, bool) {
-	return k.channelKeeper.GetChannel(ctx, portID, channelID)
+func (k *Keeper) LookupModuleByChannel(ctx sdk.Context, portID, channelID string) (string, *capabilitytypes.Capability, error) {
+	return k.channelKeeper.LookupModuleByChannel(ctx, portID, channelID)
 }

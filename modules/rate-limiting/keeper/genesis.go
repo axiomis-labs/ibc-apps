@@ -3,7 +3,7 @@ package keeper
 import (
 	"time"
 
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
@@ -26,13 +26,11 @@ func (k Keeper) InitGenesis(ctx sdk.Context, genState types.GenesisState) {
 
 	// Set pending sequence numbers - validating that they're in right format of {channelId}/{sequenceNumber}
 	for _, pendingPacketId := range genState.PendingSendPacketSequenceNumbers {
-		channelOrClientId, sequence, err := types.ParsePendingPacketId(pendingPacketId)
+		channelId, sequence, err := types.ParsePendingPacketId(pendingPacketId)
 		if err != nil {
 			panic(err.Error())
 		}
-		if err := k.SetPendingSendPacket(ctx, channelOrClientId, sequence); err != nil {
-			panic(err)
-		}
+		k.SetPendingSendPacket(ctx, channelId, sequence)
 	}
 
 	// If the hour epoch has been initialized already (epoch number != 0), validate and then use it
@@ -52,16 +50,11 @@ func (k Keeper) InitGenesis(ctx sdk.Context, genState types.GenesisState) {
 func (k Keeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
 	genesis := types.DefaultGenesis()
 
-	pendingSendPackets, err := k.GetAllPendingSendPackets(ctx)
-	if err != nil {
-		panic(err)
-	}
-
 	genesis.Params = k.GetParams(ctx)
 	genesis.RateLimits = k.GetAllRateLimits(ctx)
 	genesis.BlacklistedDenoms = k.GetAllBlacklistedDenoms(ctx)
 	genesis.WhitelistedAddressPairs = k.GetAllWhitelistedAddressPairs(ctx)
-	genesis.PendingSendPacketSequenceNumbers = pendingSendPackets
+	genesis.PendingSendPacketSequenceNumbers = k.GetAllPendingSendPackets(ctx)
 	genesis.HourEpoch = k.GetHourEpoch(ctx)
 
 	return genesis

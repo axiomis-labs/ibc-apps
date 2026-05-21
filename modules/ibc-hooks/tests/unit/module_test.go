@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"testing"
 
-	ibc_hooks "github.com/cosmos/ibc-apps/modules/ibc-hooks/v10"
-	ibchookskeeper "github.com/cosmos/ibc-apps/modules/ibc-hooks/v10/keeper"
-	"github.com/cosmos/ibc-apps/modules/ibc-hooks/v10/simapp"
-	"github.com/cosmos/ibc-apps/modules/ibc-hooks/v10/tests/unit/mocks"
+	ibc_hooks "github.com/cosmos/ibc-apps/modules/ibc-hooks/v8"
+	ibchookskeeper "github.com/cosmos/ibc-apps/modules/ibc-hooks/v8/keeper"
+	"github.com/cosmos/ibc-apps/modules/ibc-hooks/v8/simapp"
+	"github.com/cosmos/ibc-apps/modules/ibc-hooks/v8/tests/unit/mocks"
 	"github.com/stretchr/testify/suite"
 
 	_ "embed"
@@ -16,11 +16,12 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/x/auth/types"
 
-	ibctransfer "github.com/cosmos/ibc-go/v10/modules/apps/transfer"
-	transfertypes "github.com/cosmos/ibc-go/v10/modules/apps/transfer/types"
-	ibcclienttypes "github.com/cosmos/ibc-go/v10/modules/core/02-client/types"
-	channeltypes "github.com/cosmos/ibc-go/v10/modules/core/04-channel/types"
-	ibcmock "github.com/cosmos/ibc-go/v10/testing/mock"
+	capabilitytypes "github.com/cosmos/ibc-go/modules/capability/types"
+	ibctransfer "github.com/cosmos/ibc-go/v8/modules/apps/transfer"
+	transfertypes "github.com/cosmos/ibc-go/v8/modules/apps/transfer/types"
+	ibcclienttypes "github.com/cosmos/ibc-go/v8/modules/core/02-client/types"
+	channeltypes "github.com/cosmos/ibc-go/v8/modules/core/04-channel/types"
+	ibcmock "github.com/cosmos/ibc-go/v8/testing/mock"
 )
 
 //go:embed testdata/counter/artifacts/counter.wasm
@@ -60,7 +61,7 @@ func (suite *HooksTestSuite) SetupEnv() {
 		nil,
 	)
 	suite.NoError(err)
-	suite.Equal("cosmos14hj2tavq8fpesdwxxcu44rty3hh90vhujrvcmstl4zr3txmfvw9s4hmalr", counterContractAddr.String())
+	suite.Equal("cosmos14hj2tavq8fpesdwxxcu44rty3hh90vhuc53mp6", counterContractAddr.String())
 
 	// create the counter contract
 	contractID, _, err = app.ContractKeeper.Create(ctx, acc.GetAddress(), echoWasm, nil)
@@ -75,7 +76,7 @@ func (suite *HooksTestSuite) SetupEnv() {
 		nil,
 	)
 	suite.NoError(err)
-	suite.Equal("cosmos1nc5tatafv6eyq7llkr2gv50ff9e22mnf70qgjlv737ktmt4eswrqez7la9", echoContractAddr.String())
+	suite.Equal("cosmos1nc5tatafv6eyq7llkr2gv50ff9e22mnfapsq9f", echoContractAddr.String())
 
 	suite.App = app
 	suite.Ctx = ctx
@@ -135,7 +136,6 @@ func (suite *HooksTestSuite) TestOnRecvPacketEcho() {
 	// call the hook twice
 	res := ibcmiddleware.OnRecvPacket(
 		suite.Ctx,
-		transfertypes.V1,
 		recvPacket,
 		suite.TestAddress.GetAddress(),
 	)
@@ -198,14 +198,12 @@ func (suite *HooksTestSuite) TestOnRecvPacketCounterContract() {
 	// call the hook twice
 	res := ibcmiddleware.OnRecvPacket(
 		suite.Ctx,
-		transfertypes.V1,
 		recvPacket,
 		suite.TestAddress.GetAddress(),
 	)
 	suite.True(res.Success())
 	res = ibcmiddleware.OnRecvPacket(
 		suite.Ctx,
-		transfertypes.V1,
 		recvPacket,
 		suite.TestAddress.GetAddress(),
 	)
@@ -278,6 +276,7 @@ func (suite *HooksTestSuite) TestOnAcknowledgementPacketCounterContract() {
 	// call the hook
 	seq, err := ibcmiddleware.SendPacket(
 		suite.Ctx,
+		&capabilitytypes.Capability{Index: 1},
 		callbackPacket.SourcePort,
 		callbackPacket.SourceChannel,
 		ibcclienttypes.Height{
@@ -310,7 +309,6 @@ func (suite *HooksTestSuite) TestOnAcknowledgementPacketCounterContract() {
 	err = wasmHooks.OnAcknowledgementPacketOverride(
 		ibcmiddleware,
 		suite.Ctx,
-		transfertypes.V1,
 		recvPacket,
 		ibcmock.MockAcknowledgement.Acknowledgement(),
 		suite.TestAddress.GetAddress(),
@@ -377,6 +375,7 @@ func (suite *HooksTestSuite) TestOnTimeoutPacketOverrideCounterContract() {
 	// call the hook
 	seq, err := ibcmiddleware.SendPacket(
 		suite.Ctx,
+		&capabilitytypes.Capability{Index: 1},
 		callbackPacket.SourcePort,
 		callbackPacket.SourceChannel,
 		ibcclienttypes.Height{
@@ -409,7 +408,6 @@ func (suite *HooksTestSuite) TestOnTimeoutPacketOverrideCounterContract() {
 	err = wasmHooks.OnTimeoutPacketOverride(
 		ibcmiddleware,
 		suite.Ctx,
-		transfertypes.V1,
 		recvPacket,
 		suite.TestAddress.GetAddress(),
 	)

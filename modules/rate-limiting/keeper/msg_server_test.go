@@ -1,8 +1,8 @@
 package keeper_test
 
 import (
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/keeper"
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/keeper"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types"
 
 	errorsmod "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -20,33 +20,33 @@ var (
 	authority = authtypes.NewModuleAddress(govtypes.ModuleName).String()
 
 	addRateLimitMsg = types.MsgAddRateLimit{
-		Authority:         authority,
-		Denom:             "denom",
-		ChannelOrClientId: "channel-0",
-		MaxPercentRecv:    sdkmath.NewInt(10),
-		MaxPercentSend:    sdkmath.NewInt(20),
-		DurationHours:     30,
+		Authority:      authority,
+		Denom:          "denom",
+		ChannelId:      "channel-0",
+		MaxPercentRecv: sdkmath.NewInt(10),
+		MaxPercentSend: sdkmath.NewInt(20),
+		DurationHours:  30,
 	}
 
 	updateRateLimitMsg = types.MsgUpdateRateLimit{
-		Authority:         authority,
-		Denom:             "denom",
-		ChannelOrClientId: "channel-0",
-		MaxPercentRecv:    sdkmath.NewInt(20),
-		MaxPercentSend:    sdkmath.NewInt(30),
-		DurationHours:     40,
+		Authority:      authority,
+		Denom:          "denom",
+		ChannelId:      "channel-0",
+		MaxPercentRecv: sdkmath.NewInt(20),
+		MaxPercentSend: sdkmath.NewInt(30),
+		DurationHours:  40,
 	}
 
 	removeRateLimitMsg = types.MsgRemoveRateLimit{
-		Authority:         authority,
-		Denom:             "denom",
-		ChannelOrClientId: "channel-0",
+		Authority: authority,
+		Denom:     "denom",
+		ChannelId: "channel-0",
 	}
 
 	resetRateLimitMsg = types.MsgResetRateLimit{
-		Authority:         authority,
-		Denom:             "denom",
-		ChannelOrClientId: "channel-0",
+		Authority: authority,
+		Denom:     "denom",
+		ChannelId: "channel-0",
 	}
 )
 
@@ -71,7 +71,7 @@ func (s *KeeperTestSuite) addRateLimit(expectedErr *errorsmod.Error) {
 	if expectedErr == nil {
 		s.Require().NoError(actualErr)
 
-		_, found := s.App.RatelimitKeeper.GetRateLimit(s.Ctx, addRateLimitMsg.Denom, addRateLimitMsg.ChannelOrClientId)
+		_, found := s.App.RatelimitKeeper.GetRateLimit(s.Ctx, addRateLimitMsg.Denom, addRateLimitMsg.ChannelId)
 		s.Require().True(found)
 	} else {
 		// If it should have failed, check the error
@@ -91,7 +91,7 @@ func (s *KeeperTestSuite) addRateLimitWithError(expectedErr *errorsmod.Error) {
 
 func (s *KeeperTestSuite) TestMsgServer_AddRateLimit() {
 	denom := addRateLimitMsg.Denom
-	channelId := addRateLimitMsg.ChannelOrClientId
+	channelId := addRateLimitMsg.ChannelId
 	channelValue := sdkmath.NewInt(100)
 
 	// First try to add a rate limit when there's no channel value, it will fail
@@ -115,7 +115,7 @@ func (s *KeeperTestSuite) TestMsgServer_AddRateLimit() {
 
 func (s *KeeperTestSuite) TestMsgServer_UpdateRateLimit() {
 	denom := updateRateLimitMsg.Denom
-	channelId := updateRateLimitMsg.ChannelOrClientId
+	channelId := updateRateLimitMsg.ChannelId
 	channelValue := sdkmath.NewInt(100)
 
 	msgServer := keeper.NewMsgServerImpl(s.App.RatelimitKeeper)
@@ -147,7 +147,7 @@ func (s *KeeperTestSuite) TestMsgServer_UpdateRateLimit() {
 
 func (s *KeeperTestSuite) TestMsgServer_RemoveRateLimit() {
 	denom := removeRateLimitMsg.Denom
-	channelId := removeRateLimitMsg.ChannelOrClientId
+	channelId := removeRateLimitMsg.ChannelId
 	channelValue := sdkmath.NewInt(100)
 
 	msgServer := keeper.NewMsgServerImpl(s.App.RatelimitKeeper)
@@ -173,7 +173,7 @@ func (s *KeeperTestSuite) TestMsgServer_RemoveRateLimit() {
 
 func (s *KeeperTestSuite) TestMsgServer_ResetRateLimit() {
 	denom := resetRateLimitMsg.Denom
-	channelId := resetRateLimitMsg.ChannelOrClientId
+	channelId := resetRateLimitMsg.ChannelId
 	channelValue := sdkmath.NewInt(100)
 
 	msgServer := keeper.NewMsgServerImpl(s.App.RatelimitKeeper)

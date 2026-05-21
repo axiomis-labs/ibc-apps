@@ -2,13 +2,11 @@ package keeper
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types"
 
-	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/store/prefix"
 	storetypes "cosmossdk.io/store/types"
 
@@ -17,56 +15,42 @@ import (
 )
 
 // Sets the sequence number of a packet that was just sent
-func (k Keeper) SetPendingSendPacket(ctx sdk.Context, channelId string, sequence uint64) error {
+func (k Keeper) SetPendingSendPacket(ctx sdk.Context, channelId string, sequence uint64) {
 	adapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(adapter, types.PendingSendPacketPrefix)
-	key, err := types.GetPendingSendPacketKey(channelId, sequence)
-	if err != nil {
-		return err
-	}
+	key := types.GetPendingSendPacketKey(channelId, sequence)
 	store.Set(key, []byte{1})
-	return nil
 }
 
 // Remove a pending packet sequence number from the store
 // Used after the ack or timeout for a packet has been received
-func (k Keeper) RemovePendingSendPacket(ctx sdk.Context, channelId string, sequence uint64) error {
+func (k Keeper) RemovePendingSendPacket(ctx sdk.Context, channelId string, sequence uint64) {
 	adapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(adapter, types.PendingSendPacketPrefix)
-	key, err := types.GetPendingSendPacketKey(channelId, sequence)
-	if err != nil {
-		return err
-	}
-
+	key := types.GetPendingSendPacketKey(channelId, sequence)
 	store.Delete(key)
-	return nil
 }
 
 // Checks whether the packet sequence number is in the store - indicating that it was
 // sent during the current quota
-func (k Keeper) CheckPacketSentDuringCurrentQuota(ctx sdk.Context, channelId string, sequence uint64) (bool, error) {
+func (k Keeper) CheckPacketSentDuringCurrentQuota(ctx sdk.Context, channelId string, sequence uint64) bool {
 	adapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(adapter, types.PendingSendPacketPrefix)
-	key, err := types.GetPendingSendPacketKey(channelId, sequence)
-	if err != nil {
-		return false, err
-	}
+	key := types.GetPendingSendPacketKey(channelId, sequence)
 	valueBz := store.Get(key)
 	found := len(valueBz) != 0
-	return found, nil
+	return found
 }
 
 // Get all pending packet sequence numbers
-func (k Keeper) GetAllPendingSendPackets(ctx sdk.Context) (pendingPackets []string, err error) {
+func (k Keeper) GetAllPendingSendPackets(ctx sdk.Context) []string {
 	adapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(adapter, types.PendingSendPacketPrefix)
 
 	iterator := store.Iterator(nil, nil)
-	defer func() {
-		err = iterator.Close()
-	}()
+	defer iterator.Close()
 
-	pendingPackets = make([]string, 0)
+	pendingPackets := []string{}
 	for ; iterator.Valid(); iterator.Next() {
 		key := iterator.Key()
 
@@ -78,29 +62,19 @@ func (k Keeper) GetAllPendingSendPackets(ctx sdk.Context) (pendingPackets []stri
 		pendingPackets = append(pendingPackets, packetId)
 	}
 
-	return pendingPackets, nil
+	return pendingPackets
 }
 
 // Remove all pending sequence numbers from the store
 // This is executed when the quota resets
-func (k Keeper) RemoveAllChannelPendingSendPackets(ctx sdk.Context, channelId string) (err error) {
+func (k Keeper) RemoveAllChannelPendingSendPackets(ctx sdk.Context, channelId string) {
 	adapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(adapter, types.PendingSendPacketPrefix)
 
-	if len(channelId) > types.PendingSendPacketChannelLength {
-		return errorsmod.Wrapf(types.ErrInvalidChannelId, "channel %s with length %d is greater than the allowed length %d", channelId, len(channelId), types.PendingSendPacketChannelLength)
-	}
-
-	channelIDBz := make([]byte, types.PendingSendPacketChannelLength)
-	copy(channelIDBz, channelId)
-
-	iterator := storetypes.KVStorePrefixIterator(store, channelIDBz)
-	defer func() {
-		err = errors.Join(err, iterator.Close())
-	}()
+	iterator := storetypes.KVStorePrefixIterator(store, types.KeyPrefix(channelId))
+	defer iterator.Close()
 
 	for ; iterator.Valid(); iterator.Next() {
 		store.Delete(iterator.Key())
 	}
-	return nil
 }

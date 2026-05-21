@@ -1,9 +1,9 @@
 package ratelimit
 
 import (
-	modulev1 "github.com/cosmos/ibc-apps/modules/rate-limiting/v10/api/ratelimit/module/v1"
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/keeper"
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types"
+	modulev1 "github.com/cosmos/ibc-apps/modules/rate-limiting/v9/api/ratelimit/module/v1"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/keeper"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types"
 
 	"cosmossdk.io/core/appmodule"
 	"cosmossdk.io/core/store"
@@ -54,7 +54,6 @@ func ProvideModule(in ModuleInputs) ModuleOutputs {
 		in.Subspace,
 		authority.String(),
 		in.BankKeeper,
-		nil,
 		nil,
 		nil,
 	)

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/keeper"
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/keeper"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types"
 	"github.com/stretchr/testify/require"
 
 	sdkmath "cosmossdk.io/math"
@@ -16,7 +16,6 @@ import (
 
 	transfertypes "github.com/cosmos/ibc-go/v10/modules/apps/transfer/types"
 	channeltypes "github.com/cosmos/ibc-go/v10/modules/core/04-channel/types"
-	channeltypesv2 "github.com/cosmos/ibc-go/v10/modules/core/04-channel/v2/types"
 )
 
 const (
@@ -218,8 +217,8 @@ func (s *KeeperTestSuite) createRateLimitCloseToQuota(denom string, channelId st
 	// Store rate limit
 	s.App.RatelimitKeeper.SetRateLimit(s.Ctx, types.RateLimit{
 		Path: &types.Path{
-			Denom:             denom,
-			ChannelOrClientId: channelId,
+			Denom:     denom,
+			ChannelId: channelId,
 		},
 		Quota: &types.Quota{
 			MaxPercentSend: threshold,
@@ -270,8 +269,7 @@ func (s *KeeperTestSuite) TestSendRateLimitedPacket() {
 	s.Require().NoError(err, "no error expected when sending packet after reset")
 
 	// Check that the pending packet was stored
-	found, err := s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, sourceChannel, sequence)
-	s.Require().NoError(err, "unexpected error checking packet sent during current quota - channel %s, sequence %d", sourceChannel, sequence)
+	found := s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, sourceChannel, sequence)
 	s.Require().True(found, "pending send packet")
 }
 
@@ -316,12 +314,11 @@ func (s *KeeperTestSuite) TestAcknowledgeRateLimitedPacket_AckSuccess() {
 
 	// Create rate limit - the flow and quota does not matter for this test
 	s.App.RatelimitKeeper.SetRateLimit(s.Ctx, types.RateLimit{
-		Path: &types.Path{Denom: denom, ChannelOrClientId: channelId},
+		Path: &types.Path{Denom: denom, ChannelId: channelId},
 	})
 
 	// Store the pending packet for this sequence number
-	err := s.App.RatelimitKeeper.SetPendingSendPacket(s.Ctx, sourceChannel, sequence)
-	s.Require().NoError(err, "unexpected error setting pending send packet sequence - channel %s, sequence %d", sourceChannel, sequence)
+	s.App.RatelimitKeeper.SetPendingSendPacket(s.Ctx, sourceChannel, sequence)
 
 	// Build the ack packet
 	packetData, err := json.Marshal(transfertypes.FungibleTokenPacketData{Denom: denom, Amount: "10"})
@@ -343,8 +340,7 @@ func (s *KeeperTestSuite) TestAcknowledgeRateLimitedPacket_AckSuccess() {
 	s.Require().NoError(err, "no error expected during AckPacket")
 
 	// Confirm the pending packet was removed
-	found, err := s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, sourceChannel, sequence)
-	s.Require().NoError(err, "unexpected error checking packet sent during current quota - channel %s, sequence %d", sourceChannel, sequence)
+	found := s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, sourceChannel, sequence)
 	s.Require().False(found, "send packet should have been removed")
 }
 
@@ -359,13 +355,12 @@ func (s *KeeperTestSuite) TestAcknowledgeRateLimitedPacket_AckFailure() {
 
 	// Create rate limit - only outflow is needed to this tests
 	s.App.RatelimitKeeper.SetRateLimit(s.Ctx, types.RateLimit{
-		Path: &types.Path{Denom: denom, ChannelOrClientId: channelId},
+		Path: &types.Path{Denom: denom, ChannelId: channelId},
 		Flow: &types.Flow{Outflow: initialOutflow},
 	})
 
 	// Store the pending packet for this sequence number
-	err := s.App.RatelimitKeeper.SetPendingSendPacket(s.Ctx, sourceChannel, sequence)
-	s.Require().NoError(err, "unexpected error setting pending send packet sequence - channel %s, sequence %d", sourceChannel, sequence)
+	s.App.RatelimitKeeper.SetPendingSendPacket(s.Ctx, sourceChannel, sequence)
 
 	// Build the ack packet
 	packetData, err := json.Marshal(transfertypes.FungibleTokenPacketData{Denom: denom, Amount: packetAmount.String()})
@@ -387,55 +382,7 @@ func (s *KeeperTestSuite) TestAcknowledgeRateLimitedPacket_AckFailure() {
 	s.Require().NoError(err, "no error expected during AckPacket")
 
 	// Confirm the pending packet was removed
-	found, err := s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, sourceChannel, sequence)
-	s.Require().NoError(err, "unexpected error checking packet sent during current quota - channel %s, sequence %d", sourceChannel, sequence)
-	s.Require().False(found, "send packet should have been removed")
-
-	// Confirm the flow was adjusted
-	rateLimit, found := s.App.RatelimitKeeper.GetRateLimit(s.Ctx, denom, sourceChannel)
-	s.Require().True(found)
-	s.Require().Equal(initialOutflow.Sub(packetAmount).Int64(), rateLimit.Flow.Outflow.Int64(), "outflow")
-}
-
-func (s *KeeperTestSuite) TestAcknowledgeRateLimitedPacket_UniversalErrorAck() {
-	// For ack packets, the source will be stride and the destination will be the host
-	denom := ustrd
-	sourceChannel := channelOnStride
-	destinationChannel := channelOnHost
-	initialOutflow := sdkmath.NewInt(100)
-	packetAmount := sdkmath.NewInt(10)
-	sequence := uint64(10)
-
-	// Create rate limit - only outflow is needed to this tests
-	s.App.RatelimitKeeper.SetRateLimit(s.Ctx, types.RateLimit{
-		Path: &types.Path{Denom: denom, ChannelOrClientId: channelId},
-		Flow: &types.Flow{Outflow: initialOutflow},
-	})
-
-	// Store the pending packet for this sequence number
-	err := s.App.RatelimitKeeper.SetPendingSendPacket(s.Ctx, sourceChannel, sequence)
-	s.Require().NoError(err, "unexpected error setting pending send packet sequence - channel %s, sequence %d", sourceChannel, sequence)
-
-	// Build the ack packet
-	packetData, err := json.Marshal(transfertypes.FungibleTokenPacketData{Denom: denom, Amount: packetAmount.String()})
-	s.Require().NoError(err)
-	packet := channeltypes.Packet{
-		SourcePort:         transferPort,
-		SourceChannel:      sourceChannel,
-		DestinationPort:    transferPort,
-		DestinationChannel: destinationChannel,
-		Data:               packetData,
-		Sequence:           sequence,
-	}
-	ackFailure := channeltypesv2.ErrorAcknowledgement[:]
-
-	// Call OnTimeoutPacket with the failed ack
-	err = s.App.RatelimitKeeper.AcknowledgeRateLimitedPacket(s.Ctx, packet, ackFailure)
-	s.Require().NoError(err, "no error expected during AckPacket")
-
-	// Confirm the pending packet was removed
-	found, err := s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, sourceChannel, sequence)
-	s.Require().NoError(err, "unexpected error checking packet sent during current quota - channel %s, sequence %d", sourceChannel, sequence)
+	found := s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, sourceChannel, sequence)
 	s.Require().False(found, "send packet should have been removed")
 
 	// Confirm the flow was adjusted
@@ -455,13 +402,12 @@ func (s *KeeperTestSuite) TestTimeoutRateLimitedPacket() {
 
 	// Create rate limit - only outflow is needed to this tests
 	s.App.RatelimitKeeper.SetRateLimit(s.Ctx, types.RateLimit{
-		Path: &types.Path{Denom: denom, ChannelOrClientId: channelId},
+		Path: &types.Path{Denom: denom, ChannelId: channelId},
 		Flow: &types.Flow{Outflow: initialOutflow},
 	})
 
 	// Store the pending packet for this sequence number
-	err := s.App.RatelimitKeeper.SetPendingSendPacket(s.Ctx, sourceChannel, sequence)
-	s.Require().NoError(err, "unexpected error setting packet send - channel %s, sequence %d", sourceChannel, sequence)
+	s.App.RatelimitKeeper.SetPendingSendPacket(s.Ctx, sourceChannel, sequence)
 
 	// Build the timeout packet
 	packetData, err := json.Marshal(transfertypes.FungibleTokenPacketData{Denom: denom, Amount: packetAmount.String()})
@@ -485,8 +431,7 @@ func (s *KeeperTestSuite) TestTimeoutRateLimitedPacket() {
 	s.Require().Equal(expectedOutflow.Int64(), rateLimit.Flow.Outflow.Int64(), "outflow decremented")
 
 	// Check that the pending packet has been removed
-	found, err = s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, channelId, sequence)
-	s.Require().NoError(err, "unexpected error checking packet sent during current quota - channel %s, sequence %d", channelId, sequence)
+	found = s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, channelId, sequence)
 	s.Require().False(found, "pending packet should have been removed")
 
 	// Call OnTimeoutPacket again with a different sequence number

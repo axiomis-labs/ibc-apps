@@ -1,8 +1,8 @@
 package keeper_test
 
 import (
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/keeper"
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/keeper"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types"
 
 	sdkmath "cosmossdk.io/math"
 
@@ -30,8 +30,8 @@ func (s *KeeperTestSuite) SetupCheckRateLimitAndUpdateFlowTest() {
 
 	s.App.RatelimitKeeper.SetRateLimit(s.Ctx, types.RateLimit{
 		Path: &types.Path{
-			Denom:             denom,
-			ChannelOrClientId: channelId,
+			Denom:     denom,
+			ChannelId: channelId,
 		},
 		Quota: &types.Quota{
 			MaxPercentSend: maxPercentSend,
@@ -397,23 +397,22 @@ func (s *KeeperTestSuite) TestUndoSendPacket() {
 	initialOutflow := sdkmath.NewInt(100)
 	packetSendAmount := sdkmath.NewInt(10)
 	rateLimit1 := types.RateLimit{
-		Path: &types.Path{Denom: denom, ChannelOrClientId: channelId},
+		Path: &types.Path{Denom: denom, ChannelId: channelId},
 		Flow: &types.Flow{Outflow: initialOutflow},
 	}
 	rateLimit2 := types.RateLimit{
-		Path: &types.Path{Denom: "different-denom", ChannelOrClientId: "different-channel"},
+		Path: &types.Path{Denom: "different-denom", ChannelId: "different-channel"},
 		Flow: &types.Flow{Outflow: initialOutflow},
 	}
 	s.App.RatelimitKeeper.SetRateLimit(s.Ctx, rateLimit1)
 	s.App.RatelimitKeeper.SetRateLimit(s.Ctx, rateLimit2)
 
 	// Store a pending packet sequence number of 2 for the first rate limit
-	err := s.App.RatelimitKeeper.SetPendingSendPacket(s.Ctx, channelId, 2)
-	s.Require().NoError(err, "unexpected error setting pending send packet sequence - channel %s, sequence %d", channelId, 2)
+	s.App.RatelimitKeeper.SetPendingSendPacket(s.Ctx, channelId, 2)
 
 	// Undo a send of 10 from the first rate limit, with sequence 1
 	// If should NOT modify the outflow since sequence 1 was not sent in the current quota
-	err = s.App.RatelimitKeeper.UndoSendPacket(s.Ctx, channelId, 1, denom, packetSendAmount)
+	err := s.App.RatelimitKeeper.UndoSendPacket(s.Ctx, channelId, 1, denom, packetSendAmount)
 	s.Require().NoError(err, "no error expected when undoing send packet sequence 1")
 
 	checkOutflow(channelId, denom, initialOutflow)
@@ -429,7 +428,6 @@ func (s *KeeperTestSuite) TestUndoSendPacket() {
 	checkOutflow("different-channel", "different-denom", initialOutflow)
 
 	// Confirm sequence number was removed
-	found, err := s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, channelId, 2)
-	s.Require().NoError(err, "unexpected error checking packet sent during current quota - channel %s, sequence %d", channelId, 2)
+	found := s.App.RatelimitKeeper.CheckPacketSentDuringCurrentQuota(s.Ctx, channelId, 2)
 	s.Require().False(found, "packet sequence number should have been removed")
 }

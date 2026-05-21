@@ -3,7 +3,7 @@ package keeper
 import (
 	"context"
 
-	"github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types"
+	"github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types"
 
 	errorsmod "cosmossdk.io/errors"
 
@@ -57,12 +57,12 @@ func (k msgServer) RemoveRateLimit(goCtx context.Context, msg *types.MsgRemoveRa
 		return nil, errorsmod.Wrapf(govtypes.ErrInvalidSigner, "invalid authority; expected %s, got %s", k.authority, msg.Authority)
 	}
 
-	_, found := k.Keeper.GetRateLimit(ctx, msg.Denom, msg.ChannelOrClientId)
+	_, found := k.Keeper.GetRateLimit(ctx, msg.Denom, msg.ChannelId)
 	if !found {
 		return nil, types.ErrRateLimitNotFound
 	}
 
-	k.Keeper.RemoveRateLimit(ctx, msg.Denom, msg.ChannelOrClientId)
+	k.Keeper.RemoveRateLimit(ctx, msg.Denom, msg.ChannelId)
 	return &types.MsgRemoveRateLimitResponse{}, nil
 }
 
@@ -73,7 +73,7 @@ func (k msgServer) ResetRateLimit(goCtx context.Context, msg *types.MsgResetRate
 		return nil, errorsmod.Wrapf(govtypes.ErrInvalidSigner, "invalid authority; expected %s, got %s", k.authority, msg.Authority)
 	}
 
-	if err := k.Keeper.ResetRateLimit(ctx, msg.Denom, msg.ChannelOrClientId); err != nil {
+	if err := k.Keeper.ResetRateLimit(ctx, msg.Denom, msg.ChannelId); err != nil {
 		return nil, err
 	}
 

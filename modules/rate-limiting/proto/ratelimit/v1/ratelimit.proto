@@ -5,7 +5,7 @@ import "gogoproto/gogo.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/cosmos/ibc-apps/modules/rate-limiting/v10/types";
+option go_package = "github.com/cosmos/ibc-apps/modules/rate-limiting/v9/types";
 
 // PacketDirection defines whether the transfer packet is being sent from
 // this chain or is being received on this chain
@@ -19,7 +19,7 @@ enum PacketDirection {
 // Path holds the denom and channelID that define the rate limited route
 message Path {
   string denom = 1;
-  string channel_or_client_id = 2;
+  string channel_id = 2;
 }
 
 // Quota defines the rate limit thresholds for transfer packets
